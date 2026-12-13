@@ -94,10 +94,27 @@ def test_heart_episodes_and_pullback():
     assert len(eps[1]["messages"]) == 4  # opener + 3 marked-flow messages
 
 
+def test_extended_hearts():
+    # hearts beyond the original nine, incl. ZWJ sequences, attribute and strip
+    txt = (
+        "[2026-12-13 10:00:00] Muse AI: brown reply\n[🤎] [side]\n"
+        "[2026-12-13 10:01:00] Muse AI: fire reply\n[❤️‍🔥] [side]\n"
+        "[2026-12-13 10:02:00] Muse AI: mending reply\n[❤️‍🩹] [side]\n"
+        "[2026-12-13 10:03:00] Muse AI: outline reply\n[♡] [side]\n"
+        "[2026-12-13 10:04:00] Muse AI: not a marker [note] [side]\n"
+    )
+    conv = parse_conversation_text(txt, name="t", source_file="t")
+    hearts = [m.heart for m in conv.messages]
+    assert hearts == ["brown", "on-fire", "mending", "outline", None], hearts
+    assert conv.messages[0].text == "brown reply"
+    assert "[side]" in conv.messages[4].text  # non-heart bracket left intact
+
+
 if __name__ == "__main__":
     test_parse_fixture()
     test_clean_text()
     test_conversation_name()
     test_marker_extraction()
     test_heart_episodes_and_pullback()
+    test_extended_hearts()
     print("all parser tests passed")

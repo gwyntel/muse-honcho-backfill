@@ -37,14 +37,36 @@ HEARTS = {
     "❤️": "red", "🧡": "orange", "💛": "yellow",
     "💚": "green", "💙": "blue", "💜": "purple",
     "🖤": "black", "🤍": "white", "🩶": "grey",
+    "🤎": "brown", "🩵": "lightblue", "🩷": "pink",
+    "💔": "broken", "❣️": "exclamation", "💕": "two-hearts",
+    "💞": "revolving", "💓": "beating", "💗": "growing",
+    "💖": "sparkling", "💘": "cupid", "💝": "gift",
+    "💟": "decoration", "♡": "outline", "♥": "suit",
+    "❤️‍🔥": "on-fire", "❤️‍🩹": "mending",
 }
 VS16 = "\uFE0F"
-MARKER_RE = re.compile(
-    r"\[(" + "[" + "".join(re.escape(h.replace(VS16, "")) for h in HEARTS)
-    + r"])" + VS16 + r"?\] \[side\]\s*$"
-)
+ZWJ = "\u200D"
+# Any short bracketed token before [side] is a candidate marker; it only
+# counts if it actually contains a heart codepoint (see heart_name).
+MARKER_RE = re.compile(r"\[([^\[\]\s]{1,16})\] \[side\]\s*$")
 # normalize away U+FE0F variation selectors for lookup
 HEART_LOOKUP = {h.replace(VS16, ""): name for h, name in HEARTS.items()}
+_HEART_BASES = {ord(h[0]) for h in HEARTS} | set(range(0x1F493, 0x1F49F + 1))
+
+
+def heart_name(token: str) -> str | None:
+    """Map a marker token to a stable heart name, or None if not a heart.
+
+    Known hearts keep their color names (session ids stay stable); unknown
+    heart emoji get a deterministic codepoint slug so new hearts still
+    attribute correctly instead of falling into the main chat.
+    """
+    norm = token.replace(VS16, "")
+    if norm in HEART_LOOKUP:
+        return HEART_LOOKUP[norm]
+    if any(ord(c) in _HEART_BASES for c in norm):
+        return "heart-" + "-".join(f"{ord(c):x}" for c in norm if c != ZWJ)
+    return None
 
 
 @dataclass
@@ -98,8 +120,9 @@ def parse_conversation_text(text: str, name: str, source_file: str) -> Conversat
         if cur_speaker == "assistant":
             mkr = MARKER_RE.search(cleaned)
             if mkr:
-                heart = HEART_LOOKUP.get(mkr.group(1).replace(VS16, ""))
-                cleaned = MARKER_RE.sub("", cleaned).rstrip()
+                heart = heart_name(mkr.group(1))
+                if heart:
+                    cleaned = MARKER_RE.sub("", cleaned).rstrip()
         conv.messages.append(Message(ts=cur_ts, speaker=cur_speaker,
                                      raw_speaker=cur_raw, text=cleaned,
                                      heart=heart))
