@@ -38,9 +38,64 @@ export HONCHO_HTTP_PROXY="http://proxy:3128" HONCHO_HTTPS_PROXY="http://proxy:31
 - **Peers**: your user peer + agent peer (defaults `gwyneth`/`muse` — override with `--user-peer` / `--agent-peer`), both added to every session.
 - **Messages**: `You` → user peer, `Muse AI` → agent peer. Chat-widget placeholders (`[[hatch_widget:…]]`) are stripped; empty turns (tool/background activity with no chat text — about half of all turns) load as `[no message text in export]` placeholders so the true turn order survives; messages over the 25k-char Honcho cap are truncated with a note in metadata.
 
-## Privacy
+## Verifying an import
 
-Your export contains your actual conversations. **It is never committed.** The loader reads from wherever you point it, the state file defaults to `data/` (gitignored), and tests run against a hand-written anonymized fixture in `tests/fixtures/`.
+"Do not duplicate" is checked against Honcho, not against arithmetic on the
+loader's own output. The state file keeps each session's message ids as a
+**set**, so two content-identical messages (same `msg_id`) collapse into one
+ledger entry while Honcho keeps every copy it was sent — a conversation that
+repeats a line verbatim will always show `+N messages` against a smaller hash
+delta, and that is not an error.
+
+Read the sessions back instead, after a run, with the loader's stdout captured:
+
+```bash
+python scripts/backfill.py "$EXPORT" --workspace my-workspace > backfill.out
+python -m muse_export.verify data/state.json \
+  --workspace my-workspace --changed backfill.out
+```
+
+Every session the run appended to must hold **at least** the messages the
+ledger says it has loaded. Equal is normal; more is the surplus case above;
+**fewer is the failure** — messages reported as loaded never landed. A session
+the capture names but the state file has no ledger entry for (or an entry whose
+`loaded` is missing, empty, or not a list) is a failure too, not a pass: with
+nothing to compare against, any count would satisfy the check, and that is what
+a wrong, empty, or other-workspace state file looks like. A capture holding
+several runs is merged per session, not counted twice.
+
+`--limit N` checks only the first N changed sessions; the summary line then
+says `N of M changed session(s)` instead of reading like a full pass.
+
+Exit status:
+
+- `0` — every checked session reads back at or above the ledger
+- `1` — verification problem: a shortfall, a session with no ledger entry, or a
+  read-back that errored
+- `2` — usage error (bad flag or value)
+- `3` — nothing was appended, so there was nothing to verify (a no-op run,
+  deliberately not the same code as a pass)
+- `4` — input problem: the state or capture file could not be read or decoded as
+  UTF-8, or a Honcho client could not be built from the environment
+
+## Tests and privacy
+
+Run `python tests/test_parse.py`, `python tests/test_verify.py`, and
+`python tests/test_synthetic_export.py` locally; GitHub Actions runs all three
+on pushes and pull requests. The synthetic-export test builds a ZIP in a
+temporary directory with one transcript, a manifest, and a workspace text
+file, then runs the parser, loader, and read-back verifier against an in-memory
+Honcho stand-in. It checks heart-based side chats, a time gap, multiline text,
+widget stripping, an empty turn, timestamp preservation, a repeated message,
+rerun idempotence, and a simulated remote shortfall. It needs no credentials,
+network, or persistent test ZIP.
+
+The test transcript is **entirely invented**. Only the export layout and
+structural patterns were inspected from a real sample; none of its messages,
+identifiers, timestamps, filenames, or workspace artifacts were copied. A real
+export contains your actual conversations: **never commit it.** The loader
+reads from wherever you point it, and its state file defaults to `data/`
+(gitignored). The older parser fixture is hand-written too.
 
 ## License
 
