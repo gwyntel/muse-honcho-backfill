@@ -58,11 +58,11 @@ python -m muse_export.verify data/state.json \
 Every session the run appended to must hold **at least** the messages the
 ledger says it has loaded. Equal is normal; more is the surplus case above;
 **fewer is the failure** — messages reported as loaded never landed. A session
-the capture names but the state file has no ledger entry for (or an entry with
-nothing loaded) is a failure too, not a pass: with nothing to compare against,
-any count would satisfy the check, and that is what a wrong, empty, or
-other-workspace state file looks like. A capture holding several runs is
-merged per session, not counted twice.
+the capture names but the state file has no ledger entry for (or an entry whose
+`loaded` is missing, empty, or not a list) is a failure too, not a pass: with
+nothing to compare against, any count would satisfy the check, and that is what
+a wrong, empty, or other-workspace state file looks like. A capture holding
+several runs is merged per session, not counted twice.
 
 `--limit N` checks only the first N changed sessions; the summary line then
 says `N of M changed session(s)` instead of reading like a full pass.
@@ -75,7 +75,8 @@ Exit status:
 - `2` — usage error (bad flag or value)
 - `3` — nothing was appended, so there was nothing to verify (a no-op run,
   deliberately not the same code as a pass)
-- `4` — the state or capture file could not be read
+- `4` — input problem: the state or capture file could not be read or decoded as
+  UTF-8, or a Honcho client could not be built from the environment
 
 ## Privacy
 
