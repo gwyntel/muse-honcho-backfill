@@ -78,9 +78,24 @@ Exit status:
 - `4` — input problem: the state or capture file could not be read or decoded as
   UTF-8, or a Honcho client could not be built from the environment
 
-## Privacy
+## Tests and privacy
 
-Your export contains your actual conversations. **It is never committed.** The loader reads from wherever you point it, the state file defaults to `data/` (gitignored), and tests run against a hand-written anonymized fixture in `tests/fixtures/`.
+Run `python tests/test_parse.py`, `python tests/test_verify.py`, and
+`python tests/test_synthetic_export.py` locally; GitHub Actions runs all three
+on pushes and pull requests. The synthetic-export test builds a ZIP in a
+temporary directory with one transcript, a manifest, and a workspace text
+file, then runs the parser, loader, and read-back verifier against an in-memory
+Honcho stand-in. It checks heart-based side chats, a time gap, multiline text,
+widget stripping, an empty turn, timestamp preservation, a repeated message,
+rerun idempotence, and a simulated remote shortfall. It needs no credentials,
+network, or persistent test ZIP.
+
+The test transcript is **entirely invented**. Only the export layout and
+structural patterns were inspected from a real sample; none of its messages,
+identifiers, timestamps, filenames, or workspace artifacts were copied. A real
+export contains your actual conversations: **never commit it.** The loader
+reads from wherever you point it, and its state file defaults to `data/`
+(gitignored). The older parser fixture is hand-written too.
 
 ## License
 
