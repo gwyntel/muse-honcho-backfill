@@ -51,20 +51,27 @@ def patched_honcho(counts: dict):
 
 
 def run_main(counts: dict, capture: str | None = CAPTURE, state: dict = STATE,
-             state_raw=None, extra: tuple = ()) -> tuple[int, str]:
+             state_raw=None, extra: tuple = (),
+             state_bytes: bytes | None = None,
+             capture_bytes: bytes | None = None) -> tuple[int, str]:
     """Invoke main() against temp files. Returns ``(exit code, stdout)``.
 
     ``capture=None`` and ``state_raw=False`` mean "do not write that file", so
-    the unreadable-input paths can be exercised.
+    the unreadable-input paths can be exercised. ``state_bytes`` /
+    ``capture_bytes`` write non-UTF-8 files for the decode paths.
     """
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         state_path, capture_path = tmp / "state.json", tmp / "backfill.out"
-        if state_raw is None:
+        if state_bytes is not None:
+            state_path.write_bytes(state_bytes)
+        elif state_raw is None:
             state_path.write_text(json.dumps(state))
         elif state_raw is not False:
             state_path.write_text(state_raw)
-        if capture is not None:
+        if capture_bytes is not None:
+            capture_path.write_bytes(capture_bytes)
+        elif capture is not None:
             capture_path.write_text(capture)
         argv = [str(state_path), "--workspace", "w",
                 "--changed", str(capture_path), *extra]
@@ -163,7 +170,27 @@ def test_empty_ledger_entry_is_a_problem_too():
         FakeClient({"muse-a-20261201-0118": 999}),
         [("muse-a-20261201-0118", 5)])
     assert (ok, surplus) == (0, 0)
-    assert "EMPTY LEDGER" in problems[0]
+    assert "EMPTY OR CORRUPT LEDGER" in problems[0]
+
+
+def test_non_list_loaded_is_named_not_a_pass_or_a_traceback():
+    # len("abc") == 3 would pass against any count; len(5) would raise TypeError
+    for bad in ("abc", "", 5, {"h1": "h2"}):
+        ok, surplus, problems, _ = verify(
+            {"muse-a-20261201-0118": {"loaded": bad}},
+            FakeClient({"muse-a-20261201-0118": 999}),
+            [("muse-a-20261201-0118", 5)])
+        assert (ok, surplus) == (0, 0), bad
+        assert len(problems) == 1 and "EMPTY OR CORRUPT LEDGER" in problems[0], bad
+
+
+def test_state_entry_that_is_not_a_dict_is_named_too():
+    ok, surplus, problems, _ = verify(
+        {"muse-a-20261201-0118": "nope"},
+        FakeClient({"muse-a-20261201-0118": 999}),
+        [("muse-a-20261201-0118", 5)])
+    assert (ok, surplus) == (0, 0)
+    assert "EMPTY OR CORRUPT LEDGER" in problems[0]
 
 
 def test_negative_and_zero_limit_raise():
@@ -178,22 +205,22 @@ def test_negative_and_zero_limit_raise():
 
 
 def test_describe_mentions_surplus_only_when_present():
-    assert "more message" not in describe(2, 0, 2)
-    assert "more message" in describe(2, 1, 2)
+    assert "more message" not in describe(0, 2)
+    assert "more message" in describe(1, 2)
 
 
 def test_describe_does_not_assert_a_cause_it_did_not_prove():
     # a repeated msg_id and a pre-existing message look identical from here
-    line = describe(2, 1, 2)
+    line = describe(1, 2)
     assert "collapse" not in line
     assert "expected, not a failure" in line
 
 
 def test_describe_says_how_many_were_checked_when_partial():
-    full = describe(2, 0, 2, 2)
+    full = describe(0, 2, 2)
     assert "2 changed session(s)" in full
     assert " of " not in full
-    partial = describe(5, 0, 5, 100)
+    partial = describe(0, 5, 100)
     assert "5 of 100 changed session(s)" in partial
 
 
@@ -207,7 +234,7 @@ def test_main_exit_one_on_a_mismatch():
     rc, out = run_main({"muse-a-20261201-0118": 2})
     assert rc == 1
     assert "SHORTFALL" in out
-    assert "0 of 1 checked session(s) at or above the ledger, 1 below" in out
+    assert "0 of 1 checked session(s) at or above the ledger, 1 with problems" in out
 
 
 def test_main_exit_one_when_the_capture_names_an_unknown_session():
@@ -259,6 +286,27 @@ def test_main_exit_four_on_unreadable_capture():
     rc, out = run_main({}, capture=None)
     assert rc == 4
     assert "cannot read capture" in out
+
+
+def test_main_exit_four_on_non_utf8_state():
+    # \xff\xfe is neither OSError nor JSONDecodeError: it used to traceback
+    # and exit 1, which README defines as "a verification problem"
+    rc, out = run_main({}, state_bytes=b"\xff\xfe\x00not utf-8")
+    assert rc == 4
+    assert "is not UTF-8 text" in out
+
+
+def test_main_exit_four_on_non_utf8_capture():
+    rc, out = run_main({}, capture_bytes=b"\xff\xfe\x00not utf-8")
+    assert rc == 4
+    assert "is not UTF-8 text" in out
+
+
+def test_main_exit_one_on_a_corrupt_ledger_entry():
+    rc, out = run_main({"muse-a-20261201-0118": 999},
+                       state={"muse-a-20261201-0118": {"loaded": "abc"}})
+    assert rc == 1
+    assert "EMPTY OR CORRUPT LEDGER" in out
 
 
 if __name__ == "__main__":

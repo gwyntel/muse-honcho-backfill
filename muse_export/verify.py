@@ -34,7 +34,8 @@ Exit status:
 - 2 — usage error (argparse: unknown flag, bad value);
 - 3 — the capture shows nothing was appended, so nothing was verified (a no-op
   run, deliberately not the same code as a pass);
-- 4 — the state or capture file could not be read.
+- 4 — an input problem: the state or capture file could not be read or decoded
+  as UTF-8, or a Honcho client could not be built from the environment.
 
 ``--limit N`` checks the first N changed sessions; the summary then says
 ``N of M`` instead of reading like a full pass.
@@ -98,10 +99,13 @@ def verify(state: dict, client, changed: list[tuple[str, int]],
             )
             continue
         loaded = entry.get("loaded") if isinstance(entry, dict) else None
-        if not loaded:
+        if not isinstance(loaded, list) or not loaded:
+            # A non-list ``loaded`` (a bare string, an int, a dict) is corrupt:
+            # ``len("abc")`` is 3 and would pass against any Honcho count, and
+            # ``len(5)`` would traceback out of here.
             problems.append(
-                f"{sid}: EMPTY LEDGER — its state entry holds no loaded "
-                f"messages to verify against (added {added})"
+                f"{sid}: EMPTY OR CORRUPT LEDGER — its state entry holds no "
+                f"loaded message list to verify against (added {added})"
             )
             continue
         want = len(loaded)
@@ -121,15 +125,16 @@ def verify(state: dict, client, changed: list[tuple[str, int]],
     return ok, surplus, problems, len(targets)
 
 
-def describe(ok: int, surplus: int, checked: int,
+def describe(surplus: int, checked: int,
              total: int | None = None) -> str:
     """One-line summary of a passing run.
 
     ``total`` is the number of changed sessions in the capture; pass it so a
-    ``--limit`` run says ``N of M`` rather than reading like a full pass. The
-    surplus clause lists the possible causes instead of asserting one: a
-    repeated ``msg_id`` and messages this import did not load are
-    indistinguishable from Honcho's side.
+    ``--limit`` run says ``N of M`` rather than reading like a full pass. On a
+    passing run every checked session is at or above the ledger, so there is no
+    separate pass count to report. The surplus clause lists the possible causes
+    instead of asserting one: a repeated ``msg_id`` and messages this import did
+    not load are indistinguishable from Honcho's side.
     """
     total = checked if total is None else total
     scope = (f"{checked} of {total} changed session(s)" if checked < total
@@ -156,10 +161,13 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"--limit must be >= 1, got {args.limit}")
 
     try:
-        state = json.loads(Path(args.state).read_text())
+        state = json.loads(Path(args.state).read_text(encoding="utf-8"))
     except OSError as e:
         print(f"verify: cannot read state file {args.state!r}: "
               f"{e.strerror or e}")
+        return EXIT_INPUT
+    except UnicodeDecodeError as e:
+        print(f"verify: state file {args.state!r} is not UTF-8 text: {e}")
         return EXIT_INPUT
     except json.JSONDecodeError as e:
         print(f"verify: state file {args.state!r} is not valid JSON: {e}")
@@ -169,10 +177,13 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_INPUT
 
     try:
-        capture = Path(args.changed).read_text()
+        capture = Path(args.changed).read_text(encoding="utf-8")
     except OSError as e:
         print(f"verify: cannot read capture {args.changed!r}: "
               f"{e.strerror or e}")
+        return EXIT_INPUT
+    except UnicodeDecodeError as e:
+        print(f"verify: capture {args.changed!r} is not UTF-8 text: {e}")
         return EXIT_INPUT
 
     changed = changed_sessions(capture)
@@ -194,13 +205,13 @@ def main(argv: list[str] | None = None) -> int:
         for p in problems:
             print(f"verify: MISMATCH {p}")
         print(f"verify: {ok} of {checked} checked session(s) at or above the "
-              f"ledger, {len(problems)} below")
+              f"ledger, {len(problems)} with problems")
         if checked < total:
             print(f"verify: only {checked} of {total} changed session(s) were "
                   f"checked (--limit {args.limit})")
         return EXIT_MISMATCH
 
-    print(f"verify: {describe(ok, surplus, checked, total)}")
+    print(f"verify: {describe(surplus, checked, total)}")
     return EXIT_VERIFIED
 
 
