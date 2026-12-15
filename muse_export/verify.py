@@ -12,17 +12,32 @@ this run appended to must hold **at least** as many messages as the ledger says
 it has loaded:
 
 - equal — the normal case;
-- more than the ledger — one or more ``msg_id`` collapses; expected, not a bug;
+- more than the ledger — messages Honcho holds that the ledger's id set does
+  not (a repeated ``msg_id``, or anything already in the session); expected,
+  not a bug;
 - fewer than the ledger — the real failure: messages reported as loaded never
-  landed.
+  landed;
+- no ledger entry at all — also a failure. With nothing to compare against,
+  ``want`` would be 0 and any Honcho count would satisfy it, which is exactly
+  what a wrong, empty, or other-workspace state file looks like.
 
 Usage, from the repo root, with ``scripts/backfill.py``'s stdout captured::
 
     python -m muse_export.verify data/state.json --workspace muse \\
         --changed backfill.out [--limit N]
 
-Exit status: 0 every changed session reads back at or above the ledger, 1 on a
-shortfall or unreadable session, 2 when the capture shows nothing was appended.
+Exit status:
+
+- 0 — every checked session reads back at or above the ledger;
+- 1 — a verification problem: shortfall, no ledger entry, or a read-back that
+  errored;
+- 2 — usage error (argparse: unknown flag, bad value);
+- 3 — the capture shows nothing was appended, so nothing was verified (a no-op
+  run, deliberately not the same code as a pass);
+- 4 — the state or capture file could not be read.
+
+``--limit N`` checks the first N changed sessions; the summary then says
+``N of M`` instead of reading like a full pass.
 """
 from __future__ import annotations
 
@@ -35,15 +50,29 @@ from muse_export.honcho import Honcho
 
 PLUS_LINE = re.compile(r"^(\S+): \+([0-9]+) messages$")
 
+EXIT_VERIFIED = 0
+EXIT_MISMATCH = 1
+EXIT_NOTHING_APPENDED = 3
+EXIT_INPUT = 4
+
 
 def changed_sessions(backfill_stdout: str) -> list[tuple[str, int]]:
-    """Sessions the run appended to, paired with the reported message count."""
-    out: list[tuple[str, int]] = []
+    """Sessions the run appended to, paired with the messages reported added.
+
+    A capture file can hold several runs (two ``backfill.py`` invocations
+    appended to the same file, e.g. a midday pass after a morning one). Those
+    lines are merged per session id, keeping first-seen order: the ledger
+    accumulates across runs too, so counting one session twice would inflate
+    both the pass count and the surplus.
+    """
+    totals: dict[str, int] = {}
     for line in backfill_stdout.splitlines():
         m = PLUS_LINE.match(line.strip())
-        if m and int(m.group(2)) > 0:
-            out.append((m.group(1), int(m.group(2))))
-    return out
+        if m:
+            added = int(m.group(2))
+            if added > 0:
+                totals[m.group(1)] = totals.get(m.group(1), 0) + added
+    return list(totals.items())
 
 
 def verify(state: dict, client, changed: list[tuple[str, int]],
@@ -51,14 +80,31 @@ def verify(state: dict, client, changed: list[tuple[str, int]],
     """Read every changed session back from Honcho.
 
     Returns ``(ok, surplus, problems, checked)`` where ``surplus`` is the count
-    of messages Honcho holds beyond the ledger (``msg_id`` collapses) and
-    ``problems`` names each shortfall or unreadable session.
+    of messages Honcho holds beyond the ledger and ``problems`` names each
+    shortfall, unverifiable session, or unreadable read-back.
     """
-    targets = changed[:limit] if limit else changed
+    if limit is not None and limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
+
+    targets = changed[:limit] if limit is not None else changed
     ok = surplus = 0
     problems: list[str] = []
     for sid, added in targets:
-        want = len(state.get(sid, {}).get("loaded", []))
+        entry = state.get(sid)
+        if entry is None:
+            problems.append(
+                f"{sid}: NOT IN STATE — no ledger entry to verify against "
+                f"(added {added}); wrong state file, or a run that never wrote it"
+            )
+            continue
+        loaded = entry.get("loaded") if isinstance(entry, dict) else None
+        if not loaded:
+            problems.append(
+                f"{sid}: EMPTY LEDGER — its state entry holds no loaded "
+                f"messages to verify against (added {added})"
+            )
+            continue
+        want = len(loaded)
         try:
             got = client.count_messages(sid)
         except Exception as e:  # noqa: BLE001 - any read-back error is a problem, not a crash
@@ -75,11 +121,24 @@ def verify(state: dict, client, changed: list[tuple[str, int]],
     return ok, surplus, problems, len(targets)
 
 
-def describe(ok: int, surplus: int, checked: int) -> str:
-    note = f"{ok} changed session(s) read back from Honcho at or above the ledger"
+def describe(ok: int, surplus: int, checked: int,
+             total: int | None = None) -> str:
+    """One-line summary of a passing run.
+
+    ``total`` is the number of changed sessions in the capture; pass it so a
+    ``--limit`` run says ``N of M`` rather than reading like a full pass. The
+    surplus clause lists the possible causes instead of asserting one: a
+    repeated ``msg_id`` and messages this import did not load are
+    indistinguishable from Honcho's side.
+    """
+    total = checked if total is None else total
+    scope = (f"{checked} of {total} changed session(s)" if checked < total
+             else f"{total} changed session(s)")
+    note = f"{scope} read back from Honcho at or above the ledger"
     if surplus:
-        note += (f" (+{surplus} message(s) from content-identical msg_id "
-                 f"collapses — expected, not duplicates)")
+        note += (f"; Honcho holds {surplus} more message(s) than the ledger "
+                 f"records (a repeated msg_id, or messages this import did not "
+                 f"load — expected, not a failure)")
     return note
 
 
@@ -90,28 +149,59 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workspace", required=True, help="Honcho workspace id")
     ap.add_argument("--changed", required=True,
                     help="captured stdout of scripts/backfill.py")
-    ap.add_argument("--limit", type=int, default=0,
+    ap.add_argument("--limit", type=int, default=None,
                     help="check at most N changed sessions (default: all)")
     args = ap.parse_args(argv)
+    if args.limit is not None and args.limit < 1:
+        ap.error(f"--limit must be >= 1, got {args.limit}")
 
-    state = json.loads(Path(args.state).read_text())
-    changed = changed_sessions(Path(args.changed).read_text())
+    try:
+        state = json.loads(Path(args.state).read_text())
+    except OSError as e:
+        print(f"verify: cannot read state file {args.state!r}: "
+              f"{e.strerror or e}")
+        return EXIT_INPUT
+    except json.JSONDecodeError as e:
+        print(f"verify: state file {args.state!r} is not valid JSON: {e}")
+        return EXIT_INPUT
+    if not isinstance(state, dict):
+        print(f"verify: state file {args.state!r} is not a JSON object")
+        return EXIT_INPUT
+
+    try:
+        capture = Path(args.changed).read_text()
+    except OSError as e:
+        print(f"verify: cannot read capture {args.changed!r}: "
+              f"{e.strerror or e}")
+        return EXIT_INPUT
+
+    changed = changed_sessions(capture)
     if not changed:
-        print("verify: no sessions were appended to")
-        return 2
+        print("verify: no sessions were appended to — nothing to verify")
+        return EXIT_NOTHING_APPENDED
 
-    client = Honcho(workspace=args.workspace)
+    try:
+        client = Honcho(workspace=args.workspace)
+    except Exception as e:  # noqa: BLE001 - env/config problems must not traceback
+        print(f"verify: cannot build a Honcho client for workspace "
+              f"{args.workspace!r}: {type(e).__name__}: {e}")
+        return EXIT_INPUT
+
     ok, surplus, problems, checked = verify(state, client, changed,
-                                            limit=args.limit or None)
+                                            limit=args.limit)
+    total = len(changed)
     if problems:
         for p in problems:
             print(f"verify: MISMATCH {p}")
-        print(f"verify: {ok} of {checked} changed session(s) ok "
-              f"before the failure")
-        return 1
+        print(f"verify: {ok} of {checked} checked session(s) at or above the "
+              f"ledger, {len(problems)} below")
+        if checked < total:
+            print(f"verify: only {checked} of {total} changed session(s) were "
+                  f"checked (--limit {args.limit})")
+        return EXIT_MISMATCH
 
-    print(f"verify: {describe(ok, surplus, checked)}")
-    return 0
+    print(f"verify: {describe(ok, surplus, checked, total)}")
+    return EXIT_VERIFIED
 
 
 if __name__ == "__main__":
