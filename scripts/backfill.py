@@ -167,6 +167,15 @@ def main() -> int:
             }
             save_state(Path(args.state), state)
             print(f"{session_id}: +{len(loaded)} messages")
+            new_hashes = len(set(loaded))
+            if new_hashes < len(loaded):
+                # The ledger stores the ids as a set, so verbatim repeats
+                # collapse; say so here rather than leaving the caller to
+                # compare +N messages against a smaller hash delta.
+                print(f"{session_id}: note: {len(loaded)} messages -> "
+                      f"{new_hashes} distinct hash(es); "
+                      f"{len(loaded) - new_hashes} content-identical "
+                      f"msg_id collapse(s)")
 
     print("done.")
     return 0

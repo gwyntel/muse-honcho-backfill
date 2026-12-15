@@ -38,6 +38,29 @@ export HONCHO_HTTP_PROXY="http://proxy:3128" HONCHO_HTTPS_PROXY="http://proxy:31
 - **Peers**: your user peer + agent peer (defaults `gwyneth`/`muse` — override with `--user-peer` / `--agent-peer`), both added to every session.
 - **Messages**: `You` → user peer, `Muse AI` → agent peer. Chat-widget placeholders (`[[hatch_widget:…]]`) are stripped; empty turns (tool/background activity with no chat text — about half of all turns) load as `[no message text in export]` placeholders so the true turn order survives; messages over the 25k-char Honcho cap are truncated with a note in metadata.
 
+## Verifying an import
+
+"Do not duplicate" is checked against Honcho, not against arithmetic on the
+loader's own output. The state file keeps each session's message ids as a
+**set**, so two content-identical messages (same `msg_id`) collapse into one
+ledger entry while Honcho keeps every copy it was sent — a conversation that
+repeats a line verbatim will always show `+N messages` against a smaller hash
+delta, and that is not an error.
+
+Read the sessions back instead, after a run, with the loader's stdout captured:
+
+```bash
+python scripts/backfill.py "$EXPORT" --workspace my-workspace > backfill.out
+python -m muse_export.verify data/state.json \
+  --workspace my-workspace --changed backfill.out
+```
+
+Every session the run appended to must hold **at least** the messages the
+ledger says it has loaded. Equal is normal; more is the collapse case above;
+**fewer is the failure** — messages reported as loaded never landed. Exit 0
+means the import is verified, 1 means a shortfall (naming the session), 2 means
+nothing was appended.
+
 ## Privacy
 
 Your export contains your actual conversations. **It is never committed.** The loader reads from wherever you point it, the state file defaults to `data/` (gitignored), and tests run against a hand-written anonymized fixture in `tests/fixtures/`.
