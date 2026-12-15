@@ -56,10 +56,26 @@ python -m muse_export.verify data/state.json \
 ```
 
 Every session the run appended to must hold **at least** the messages the
-ledger says it has loaded. Equal is normal; more is the collapse case above;
-**fewer is the failure** — messages reported as loaded never landed. Exit 0
-means the import is verified, 1 means a shortfall (naming the session), 2 means
-nothing was appended.
+ledger says it has loaded. Equal is normal; more is the surplus case above;
+**fewer is the failure** — messages reported as loaded never landed. A session
+the capture names but the state file has no ledger entry for (or an entry with
+nothing loaded) is a failure too, not a pass: with nothing to compare against,
+any count would satisfy the check, and that is what a wrong, empty, or
+other-workspace state file looks like. A capture holding several runs is
+merged per session, not counted twice.
+
+`--limit N` checks only the first N changed sessions; the summary line then
+says `N of M changed session(s)` instead of reading like a full pass.
+
+Exit status:
+
+- `0` — every checked session reads back at or above the ledger
+- `1` — verification problem: a shortfall, a session with no ledger entry, or a
+  read-back that errored
+- `2` — usage error (bad flag or value)
+- `3` — nothing was appended, so there was nothing to verify (a no-op run,
+  deliberately not the same code as a pass)
+- `4` — the state or capture file could not be read
 
 ## Privacy
 
