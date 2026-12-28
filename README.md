@@ -78,10 +78,38 @@ Exit status:
 - `4` — input problem: the state or capture file could not be read or decoded as
   UTF-8, or a Honcho client could not be built from the environment
 
+## Identity gate — refuse a wrong-account login
+
+`muse-cli status` exits 0 for whichever muse.ai account the saved `hatch_sess`
+cookie belongs to. A machine can hold two accounts at once (two Chrome
+profiles; `muse-cli auth export` may pick either), and both give a working
+login — so a gate that only asks "does the login work?" passes for both. An
+export behind such a gate can quietly load *another account's* conversation
+under your peers.
+
+The status payload names the account: `vm_id` (one per agent VMs) and
+`identity.name`. Compare `vm_id` with the expected agent's before exporting:
+
+```python
+from muse_export.identity import check_identity
+
+problem = check_identity(status, expected_vm_id="76695594-4f5a-4a37-81ff-33e082a70916",
+                         expected_name="Prism")
+if problem:          # e.g. "wrong muse.ai account: vm_id a379… (Eevee) — expected 76695594-… (Prism)"
+    raise SystemExit(problem)   # skip the export; tell the operator to re-export the right profile
+```
+
+`None` means the login is the expected agent. An empty `expected_vm_id`, a
+payload without `vm_id`, or a different `vm_id` all return a refusal string.
+Read the expected `vm_id` once from a known-good `muse-cli status`; it is
+stable for the life of the agent and belongs beside the cookie path, not
+inside the cookie file.
+
 ## Tests and privacy
 
-Run `python tests/test_parse.py`, `python tests/test_verify.py`, and
-`python tests/test_synthetic_export.py` locally; GitHub Actions runs all three
+Run `python tests/test_parse.py`, `python tests/test_verify.py`,
+`python tests/test_identity.py`, and `python tests/test_synthetic_export.py`
+locally; GitHub Actions runs all four
 on pushes and pull requests. The synthetic-export test builds a ZIP in a
 temporary directory with one transcript, a manifest, and a workspace text
 file, then runs the parser, loader, and read-back verifier against an in-memory
